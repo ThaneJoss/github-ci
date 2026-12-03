@@ -32,9 +32,9 @@ GitHub 仍需要这个 caller 文件、基础权限，以及仓库自身正常�
 
 模板只按能力判断，不读取 owner/repo/项目名称；参见[可移植性契约](docs/PORTABILITY.zh-CN.md)。`@main` 是对自有共享 CI 入口的跟随策略；官方及第三方 Actions 仍固定完整 SHA，须审阅后更新，不随之改成浮动引用。内部相对 `uses: ./.github/workflows/...` 始终解析为入口选中的同一提交；自动运行时代码直接内嵌在该版本的 workflow 中，不执行 caller 的同名模板文件，也不额外从 `main` 下载脚本。调用方代码只在无 secret、contents:read 的 GitHub 托管 runner 上运行。
 
-## 可选：PR 里显示 CI Bot 评论
+## PR 里的 CI Bot 评论
 
-在调用仓库默认分支另加 [PR 评论示例](examples/pr-comment.yml)。保留原有 `ci.yml` 的只读权限；示例按工作流名 `CI` 订阅完成事件，并用 `ci-workflow-file` 核对实际工作流文件名。如果名称或文件名不同，对应修改示例里的两处。建议将有评论权限的调用固定到已审阅的完整模板 SHA；不用配置 secret。
+调用仓库通过部署 PR 在默认分支安装独立的 CI 完成监听。监听就绪后，整次 PR CI 结束即自动报告，不需要在共享 `ci.yml` 添加参数、开关、环境变量或 secret。只授权但尚无监听的仓库不会发评；不要为此提高原 CI 的权限。
 
 GitHub Actions Bot 为每个 PR、每个 CI 工作流维护一条评论，显示当前提交、通过或失败、任务计数及本次 Actions 日志链接。重跑更新原评论；过时提交、已关闭 PR、无法确认唯一目标的运行不发评论。Fork PR 只在 GitHub 元数据能证明唯一目标和精确提交时才评论。
 
