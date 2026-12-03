@@ -32,10 +32,12 @@ GitHub 仍需要这个 caller 文件、基础权限，以及仓库自身正常�
 
 模板只按能力判断，不读取 owner/repo/项目名称；参见[可移植性契约](docs/PORTABILITY.zh-CN.md)。`@main` 是对自有共享 CI 入口的跟随策略；官方及第三方 Actions 仍固定完整 SHA，须审阅后更新，不随之改成浮动引用。内部相对 `uses: ./.github/workflows/...` 始终解析为入口选中的同一提交；自动运行时代码直接内嵌在该版本的 workflow 中，不执行 caller 的同名模板文件，也不额外从 `main` 下载脚本。调用方代码只在无 secret、contents:read 的 GitHub 托管 runner 上运行。
 
-## 本仓库的 CI Bot 评论
+## 可选：PR 里显示 CI Bot 评论
 
-本仓库的 Template validation 完成后，GitHub Actions Bot 为对应 PR 维护一条评论，显示当前提交、通过或失败、任务计数及本次 Actions 日志链接。重跑更新原评论；过时提交、已关闭 PR、无法确认唯一目标的运行不发评论。Fork PR 只在 GitHub 元数据能证明唯一目标和精确提交时才评论。
+在调用仓库默认分支另加 [PR 评论示例](examples/pr-comment.yml)。保留原有 `ci.yml` 的只读权限；示例按工作流名 `CI` 订阅完成事件，并用 `ci-workflow-file` 核对实际工作流文件名。如果名称或文件名不同，对应修改示例里的两处。建议将有评论权限的调用固定到已审阅的完整模板 SHA；不用配置 secret。
 
-评论在单独的 `workflow_run` 工作流运行，只读取 GitHub API 元数据，不签出 PR、不使用来自 PR 的产物或缓存、不执行 PR 代码，权限只有 `actions: read` 和 `pull-requests: write`。它不替代或改变原 `Gate`，也不要设为 required check。只在本仓库运行，共享 CI 的调用仓库不会因此新增评论或写入权限。参见 [GitHub workflow\_run 文档](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run)。
+GitHub Actions Bot 为每个 PR、每个 CI 工作流维护一条评论，显示当前提交、通过或失败、任务计数及本次 Actions 日志链接。重跑更新原评论；过时提交、已关闭 PR、无法确认唯一目标的运行不发评论。Fork PR 只在 GitHub 元数据能证明唯一目标和精确提交时才评论。
+
+评论在单独的 `workflow_run` 工作流运行，只读取 GitHub API 元数据，不签出 PR、不使用来自 PR 的产物或缓存、不执行 PR 代码，权限只有 `actions: read` 和 `pull-requests: write`。它不替代或改变原 `Gate`，也不要设为 required check。本模板仓库自身有相同逻辑的试用入口，等合入默认分支才会实际发评。参见 [GitHub workflow\_run 文档](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run)。
 
 [验证记录与边界](docs/VALIDATION.zh-CN.md) · [设计、安全及成本依据](docs/DESIGN.zh-CN.md) · [上游引用与每周更新 PR](docs/UPSTREAM.zh-CN.md) · [完整 caller 文件](examples/auto.yml)

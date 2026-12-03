@@ -4,10 +4,10 @@ from pathlib import Path
 import re
 import unittest
 
-source = (Path(__file__).resolve().parents[1] / ".github/workflows/report-validation.yml").read_text()
+source = (Path(__file__).resolve().parents[1] / ".github/workflows/pr-comment.yml").read_text()
 source = re.search(r"<<'PY_REPORT'\n(.*?)\n          PY_REPORT", source, re.S)[1]
 ns = {"__name__": "fixture"}
-exec(compile("\n".join(line[10:] for line in source.splitlines()), "report-validation.yml", "exec"), ns)
+exec(compile("\n".join(line[10:] for line in source.splitlines()), "pr-comment.yml", "exec"), ns)
 report = ns["report"]
 HEAD = "a" * 40
 ROOT = {"full_name": "example/project"}

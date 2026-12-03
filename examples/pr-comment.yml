@@ -1,0 +1,14 @@
+# Install as a separate workflow on the caller's default branch.
+name: CI PR comment
+'on':
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+permissions:
+  actions: read
+  pull-requests: write
+jobs:
+  report:
+    uses: ThaneJoss/github-ci/.github/workflows/pr-comment.yml@main
+    with:
+      ci-workflow-file: ci.yml
