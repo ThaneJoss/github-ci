@@ -34,10 +34,10 @@ GitHub 仍需要这个 caller 文件、基础权限，以及仓库自身正常�
 
 ## PR 里的 CI Bot 评论
 
-调用仓库通过部署 PR 在默认分支安装独立的 CI 完成监听。监听就绪后，整次 PR CI 结束即自动报告，不需要在共享 `ci.yml` 添加参数、开关、环境变量或 secret。只授权但尚无监听的仓库不会发评；不要为此提高原 CI 的权限。
+调用仓库通过部署 PR 在默认分支安装独立的 CI 生命周期监听。监听就绪后，PR CI 启动、更新和结束均自动报告，不需要在共享 `ci.yml` 添加参数、开关、环境变量或 secret。只授权但尚无监听的仓库不会发评；不要为此提高原 CI 的权限。
 
-GitHub Actions Bot 为每个 PR、每个 CI 工作流维护一条评论，显示当前提交、通过或失败、任务计数及本次 Actions 日志链接。重跑更新原评论；过时提交、已关闭 PR、无法确认唯一目标的运行不发评论。Fork PR 只在 GitHub 元数据能证明唯一目标和精确提交时才评论。
+GitHub Actions Bot 为每个 PR、每个 CI 工作流维护一条评论：开跑时先显示「正在检查」，随后根据 GitHub 已返回的任务和步骤状态更新计数，结束后将原评论编辑为最终结果。重跑也复用原评论；过时提交、已关闭 PR、无法确认唯一目标的运行不发评论。Fork PR 只在 GitHub 元数据能证明唯一目标和精确提交时才评论。
 
-评论在单独的 `workflow_run` 工作流运行，只读取 GitHub API 元数据，不签出 PR、不使用来自 PR 的产物或缓存、不执行 PR 代码，权限只有 `actions: read` 和 `pull-requests: write`。它不替代或改变原 `Gate`，也不要设为 required check。本模板仓库自身有相同逻辑的试用入口，等合入默认分支才会实际发评。参见 [GitHub workflow\_run 文档](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run)。
+评论在单独的 `workflow_run` 工作流运行，只读取 GitHub API 元数据，不签出 PR、不使用来自 PR 的产物或缓存、不执行 PR 代码，权限只有 `actions: read` 和 `pull-requests: write`。监听 `in_progress` 和 `completed`：观察器约每 15 秒检查一次，最多观察 4 分钟，只在信息变化时编辑；更长的运行由独立的完成事件回填最终结果。GitHub 如果在启动事件被调度前就已结束，评论会直接显示已核实的最终结果，不会补写过时的进度。不显示虚构百分比；部分重跑的计数只包含当前尝试 API 提供的任务。它不替代或改变原 `Gate`，也不要设为 required check。本模板仓库自身有相同逻辑的试用入口，等合入默认分支才会实际发评。参见 [GitHub workflow\_run 文档](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run)。
 
 [验证记录与边界](docs/VALIDATION.zh-CN.md) · [设计、安全及成本依据](docs/DESIGN.zh-CN.md) · [上游引用与每周更新 PR](docs/UPSTREAM.zh-CN.md) · [完整 caller 文件](examples/auto.yml)
