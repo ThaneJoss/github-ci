@@ -1,0 +1,262 @@
+name: CI PR comment
+'on':
+  workflow_call:
+    inputs:
+      ci-workflow-file:
+        description: Trusted caller workflow basename, for example ci.yml.
+        type: string
+        default: ci.yml
+permissions:
+  actions: read
+  pull-requests: write
+jobs:
+  report:
+    name: Report CI progress and result
+    if: ${{ github.event_name == 'workflow_run' && (github.event.action == 'in_progress' || github.event.action == 'completed') && github.event.workflow_run.event == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    concurrency:
+      group: ci-pr-comment-${{ github.event.workflow_run.workflow_id }}-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
+    steps:
+      - name: Update the CI summary in the PR
+        shell: bash
+        env:
+          CI_WORKFLOW_FILE: ${{ inputs.ci-workflow-file }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I - <<'PY_REPORT'
+          import json
+          import os
+          import re
+          import time
+          from collections import Counter
+          from pathlib import Path
+          from urllib.parse import quote, urlencode, urlsplit
+          from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+
+
+          def client(api_url, token, repo):
+              opener = build_opener(NoRedirect)
+              base = f"{api_url.rstrip('/')}/repos/{repo}"
+
+              def request(path, method="GET", body=None, **query):
+                  suffix = "?" + urlencode(query) if query else ""
+                  payload = json.dumps(body).encode() if body is not None else None
+                  req = Request(base + path + suffix, data=payload, method=method, headers={
+                      "Authorization": "Bearer " + token,
+                      "Accept": "application/vnd.github+json",
+                      "Content-Type": "application/json",
+                  })
+                  with opener.open(req, timeout=10) as response:
+                      return json.load(response)
+              return request
+
+
+          def pages(api, path, key=None, **query):
+              for page in range(1, 21):
+                  result = api(path, per_page=100, page=page, **query)
+                  batch = result[key] if key else result
+                  assert isinstance(batch, list)
+                  yield from batch
+                  if len(batch) < 100:
+                      return
+              raise RuntimeError("Pagination exceeded safe limit; not posting a duplicate comment.")
+
+
+          def repo_name(info):
+              return (info or {}).get("full_name", "").casefold()
+
+
+          def pr_matches(pr, branch, source, repo, sha):
+              head, base = pr.get("head", {}), pr.get("base", {})
+              return (pr.get("state") == "open" and head.get("ref") == branch
+                      and head.get("sha") == sha and repo_name(head.get("repo")) == source
+                      and repo_name(base.get("repo")) == repo)
+
+
+          def progress_snapshot(api, event, workflow_file, server):
+              repo = repo_name(event.get("repository"))
+              run = event.get("workflow_run", {})
+              action = event.get("action")
+              if (action not in {"in_progress", "completed"} or run.get("event") != "pull_request"
+                      or run.get("status") != action or repo_name(run.get("repository")) != repo):
+                  return "Not a supported PR run for this repository.", False
+              run_id, attempt, workflow_id = (run.get(k) for k in ("id", "run_attempt", "workflow_id"))
+              if not all(type(x) is int and x > 0 for x in (run_id, attempt, workflow_id)):
+                  return "Incomplete workflow run identity.", False
+              if api(f"/actions/workflows/{quote(workflow_file, safe='')}").get("id") != workflow_id:
+                  return "Workflow path mismatch.", False
+              branch = run.get("head_branch")
+              head_repo = run.get("head_repository") or {}
+              source = repo_name(head_repo)
+              sha = run.get("head_sha", "")
+              if not branch or not source or not re.fullmatch(r"[a-f0-9]{40}", sha):
+                  return "Missing head branch or commit.", False
+              attached = run.get("pull_requests") or []
+              pr_number = None
+              if attached:
+                  candidates = []
+                  for entry in attached:
+                      n = entry.get("number")
+                      snapshot = entry.get("head", {}).get("sha")
+                      if type(n) is not int or n < 1 or not isinstance(snapshot, str):
+                          continue
+                      candidate = api(f"/pulls/{n}")
+                      if snapshot == sha and pr_matches(candidate, branch, source, repo, snapshot):
+                          candidates.append((n, snapshot))
+                  if len(set(candidates)) != 1:
+                      return "No unambiguous current PR from the event.", False
+                  pr_number, sha = candidates[0]
+              else:
+                  # Fork events can omit association. Only accept a unique open PR
+                  # whose source repository, branch and current head SHA all match.
+                  owner = source.split("/", 1)[0]
+                  candidates = [p["number"] for p in pages(api, "/pulls", state="open", head=f"{owner}:{branch}")
+                                if pr_matches(p, branch, source, repo, sha)]
+                  if len(set(candidates)) != 1:
+                      return "No unique matching open PR.", False
+                  pr_number = candidates[0]
+
+              def read_run():
+                  current = api(f"/actions/runs/{run_id}")
+                  if (current.get("run_attempt") != attempt or current.get("head_sha") != sha
+                          or current.get("status") not in {"in_progress", "completed"}):
+                      return None
+                  return current
+
+              current = read_run()
+              if not current:
+                  return "A newer attempt or different run state exists.", False
+              finished = current["status"] == "completed"
+              current_status = current.get("conclusion")
+              if (finished and not current_status
+                      or action == "completed" and (not finished or current_status != run.get("conclusion"))):
+                  return "Run conclusion not verified.", False
+              # Suppress older runs, including when a newer one is queued.
+              peer_runs = api(f"/actions/workflows/{workflow_id}/runs", event="pull_request",
+                              head_sha=run["head_sha"], per_page=100).get("workflow_runs", [])
+              if any(type(peer.get("id")) is int and peer["id"] > run_id
+                     and repo_name(peer.get("head_repository")) == source
+                     and peer.get("head_branch") == branch for peer in peer_runs):
+                  return "A newer workflow run exists.", False
+
+              jobs = list(pages(api, f"/actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs"))
+              counts = Counter(j.get("conclusion") for j in jobs if j.get("status") == "completed")
+              total = len(jobs)
+              done = sum(counts.values())
+              statuses = Counter(j.get("status") for j in jobs)
+              steps = [step for job in jobs for step in (job.get("steps") or [])]
+              steps_done = sum(step.get("status") == "completed" for step in steps)
+              marker = f"<!-- shared-ci-report:{workflow_id} -->"
+              states = {
+                  "success": "✅ 通过", "failure": "❌ 失败", "cancelled": "⚪ 已取消",
+                  "skipped": "⚪ 跳过", "timed_out": "❌ 超时", "action_required": "⚠️ 需处理",
+                  "neutral": "⚪ 中性", "stale": "⚪ 已过时", "startup_failure": "❌ 启动失败",
+              }
+              failed = sum(counts[k] for k in ("failure", "timed_out", "startup_failure"))
+              other = done - counts["success"] - failed - counts["skipped"] - counts["cancelled"]
+              if finished:
+                  phase = "completed"
+                  result = states.get(current_status, "⚠️ 未知结果")
+                  details = (f"本次尝试共 **{total}** 个任务：通过 {counts['success']} · 失败或超时 {failed} "
+                             f"· 跳过 {counts['skipped']} · 取消 {counts['cancelled']} · 其他 {other}。"
+                             if total and done == total else "任务详情尚未齐全；运行结论以上方为准。")
+              else:
+                  phase = "in_progress"
+                  result = "🔄 正在检查"
+                  details = (f"目前可见任务：**{done}/{total}** 已结束 · {statuses['in_progress']} 个运行中 "
+                             f"· {total - done - statuses['in_progress']} 个待运行。"
+                             if total else "已启动；等待 GitHub 提供任务状态。")
+                  if steps:
+                      details += f"\n已结束步骤：{steps_done}/{len(steps)}（仅计 GitHub 当前可见步骤）。"
+              body = "\n".join((
+                  marker,
+                  f"<!-- shared-ci-source:{run_id}/{attempt} -->",
+                  f"<!-- shared-ci-phase:{phase}:{done}:{steps_done} -->",
+                  f"### CI 检查：{result}",
+                  "",
+                  f"提交 `{sha[:12]}` · [查看运行日志]({server}/{repo}/actions/runs/{run_id}/attempts/{attempt})",
+                  "",
+                  details,
+                  "",
+                  "这条评论只显示 CI 状态，不改变合并检查。详情与未运行项目见 Actions。",
+              ))
+              destination = f"/issues/{pr_number}/comments"
+              candidates = [c for c in pages(api, destination)
+                            if (c.get("user") or {}).get("login") == "github-actions[bot]"
+                            and (c.get("user") or {}).get("type") == "Bot"
+                            and (c.get("body") or "").startswith(marker + "\n")]
+              prior = next(iter(candidates), None)
+              for c in candidates:
+                  match = re.search(r"^<!-- shared-ci-source:(\d+)/(\d+) -->$", c["body"], re.M)
+                  order = (int(match[1]), int(match[2])) if match else None
+                  if order and order > (run_id, attempt):
+                      return "The comment already records a newer run.", False
+                  if not finished and order == (run_id, attempt):
+                      recorded = re.search(r"^<!-- shared-ci-phase:(\w+):(\d+):(\d+) -->$", c["body"], re.M)
+                      if not recorded or recorded[1] == "completed":
+                          # The legacy reporter only wrote terminal results.
+                          return "The comment already records the final result.", False
+                      if int(recorded[2]) > done or int(recorded[3]) > steps_done:
+                          return "Job data was older than the visible progress.", True
+              if not pr_matches(api(f"/pulls/{pr_number}"), branch, source, repo, sha):
+                  return "The PR head moved before posting.", False
+              # The completion event and observer serialize by workflow/repo/branch.
+              # Just before writing, recheck the run: a newer attempt or completed
+              # snapshot may have appeared during list-pagination.
+              latest = read_run()
+              if not latest:
+                  return "A newer attempt appeared before posting.", False
+              if (latest["status"], latest.get("conclusion")) != (current["status"], current_status):
+                  return "Run changed while collecting job metadata.", True
+              if prior and prior["body"] == body:
+                  return "Summary already current.", not finished
+              if prior:
+                  api(f"/issues/comments/{int(prior['id'])}", method="PATCH", body={"body": body})
+              else:
+                  api(destination, method="POST", body={"body": body})
+              return "Updated the CI summary.", not finished
+
+
+          def report(api, event, workflow_file, server):
+              # One isolated snapshot, useful for deterministic tests.
+              return progress_snapshot(api, event, workflow_file, server)[0]
+
+
+          def observe(api, event, workflow_file, server, *, sleep=time.sleep, clock=time.monotonic):
+              # Hold the single-writer slot for at most four minutes. The independent
+              # completed event provides a fallback for longer runs or lost observers.
+              started = clock()
+              watch = event.get("action") == "in_progress"
+              while True:
+                  message, keep_watching = progress_snapshot(api, event, workflow_file, server)
+                  if not (watch and keep_watching):
+                      return message
+                  remaining = 240 - (clock() - started)
+                  if remaining <= 0:
+                      return "Progress observation window finished; the completed event will post the result."
+                  sleep(min(15, remaining))
+
+
+          def main():
+              event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+              repo = repo_name(event.get("repository"))
+              workflow_file = os.environ["CI_WORKFLOW_FILE"]
+              server = os.environ["GITHUB_SERVER_URL"].rstrip("/")
+              if (not re.fullmatch(r"[a-z0-9_.-]+/[a-z0-9_.-]+", repo)
+                      or not re.fullmatch(r"[A-Za-z0-9_.-]+\.ya?ml", workflow_file)
+                      or urlsplit(server).scheme != "https" or not urlsplit(server).hostname):
+                  raise ValueError("Invalid trusted workflow configuration.")
+              print(observe(client(os.environ["GITHUB_API_URL"], os.environ["GH_TOKEN"], repo),
+                           event, workflow_file, server))
+
+
+          if __name__ == "__main__":
+              main()
+          PY_REPORT

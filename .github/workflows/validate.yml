@@ -58,6 +58,8 @@ jobs:
         run: python -m unittest discover -s tools/upstream -p 'test_*.py'
       - name: Test audit and content helpers
         run: python tools/test_helpers.py
+      - name: Verify CI comment reporter behavior
+        run: python tools/test_pr_comment.py
       - name: Check identity-free capability contract
         run: |
           python tools/check_portability.py
