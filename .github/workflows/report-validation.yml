@@ -1,0 +1,13 @@
+name: Template CI PR comment
+'on':
+  workflow_run:
+    workflows: [Template validation]
+    types: [in_progress, completed]
+permissions:
+  actions: read
+  pull-requests: write
+jobs:
+  report:
+    uses: ./.github/workflows/pr-comment.yml
+    with:
+      ci-workflow-file: validate.yml
